@@ -6,6 +6,7 @@ import json
 import argparse
 import datetime
 import unicodedata
+from urllib.parse import quote
 
 import requests
 import dotenv
@@ -34,6 +35,7 @@ dotenv.load_dotenv(os.path.join(root_path, ".env"))
 access_token = os.environ.get("ACCESS_TOKEN", "")
 user_id = os.environ.get("USER_ID", "")
 user_agent = os.environ.get("USER_AGENT", "")
+session_cookie = os.environ.get("SESSION_COOKIE", "")
 
 httpx_proxy = os.environ.get("HTTPX_PROXY", "")
 proxies = {
@@ -99,6 +101,50 @@ def search(title: str, **kwargs) -> dict:
             "filter": {"type": [1], **kwargs}
         }
     ).json()
+
+def search_page(title: str) -> list:
+    response = requests.get(
+        f"https://bgm.tv/subject_search/{quote(title)}",
+        proxies=proxies,
+        headers={
+            "Cookie": session_cookie,
+            "User-Agent": user_agent
+        },
+        params={
+            "cat": 1
+        }
+    )
+    response.encoding = "utf-8"
+    time.sleep(8)
+
+    soup = BeautifulSoup(response.text, "html.parser")
+    results = []
+    for item in soup.select("li.item"):
+        link = item.select_one("h3 a[href*='/subject/']")
+        if link is None:
+            continue
+
+        match = re.search(r"/subject/(\d+)", link["href"])
+        if match is not None:
+            results.append({
+                "id": int(match[1]),
+                "name": link.get_text(" ", strip=True)
+            })
+
+    return results
+
+def check_date(uid: int, date: str) -> bool:
+    response = requests.get(
+        f"https://api.bgm.tv/v0/subjects/{uid}",
+        proxies=proxies,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "User-Agent": f"{user_id}/blog-info-search"
+        }
+    )
+    time.sleep(2.5)
+
+    return response.status_code == 200 and response.json().get("date") == date
 
 def init(todo, entry, label, date):
     todo.append({
@@ -217,6 +263,11 @@ if __name__ == "__main__":
                             and item["series"] is False \
                             and item["platform"] in ("小说", "其他")
                     ])
+
+                    if uid is None:
+                        uid = find_uid(entry["title"], search_page(entry["title"]))
+                        if uid is not None and not check_date(uid, date_str):
+                            uid = None
 
                     if uid is not None:
                         books["logs"][-1]["details"]["increment"] += 1
